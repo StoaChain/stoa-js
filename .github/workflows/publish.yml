@@ -51,28 +51,36 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
-      # Plain Node setup — no registry-url here so setup-node doesn't
-      # write its own scoped .npmrc. We write the root .npmrc ourselves
-      # in the next step.
+      # MIGRATED TO OIDC TRUSTED PUBLISHING, 2026-12-20, after v4.6.0's first run
+      # failed with `E404 ... PUT /@stoachain%2fkadena-stoic-legacy` and a
+      # `whoami failed` warning one step earlier. Both statements are the same
+      # fact: the long-lived `NPM_PUBLISHER` token no longer authenticates, and
+      # npm reports an unauthenticated PUT as a 404 rather than a 401 — which
+      # reads like a missing package and sends you looking in the wrong place.
+      #
+      # A token is a thing that expires silently between releases. This repo
+      # published v4.5.0 green on 2026-09-15 and the identical workflow failed on
+      # 2026-12-20 with no change to it at all. The sibling repo
+      # OuroborosNetwork/ouronet-libs already moved to trusted publishing for the
+      # same reason; this is that change applied here.
+      #
+      # `registry-url` IS REQUIRED and is not cosmetic: it is what writes an
+      # .npmrc naming the registry, and without it npm has no registry context
+      # for the OIDC token exchange and goes straight to "you are not logged in".
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
           node-version: 22
           cache: npm
+          registry-url: 'https://registry.npmjs.org'
 
-      # Explicit .npmrc for the publish — written at the repo root so
-      # npm picks it up regardless of working directory. `always-auth`
-      # + the registry-specific _authToken line is the canonical pattern
-      # npm itself documents for CI publishing.
-      - name: Write .npmrc with auth token
+      # TRUSTED PUBLISHING NEEDS npm >= 11.5.1, and Node 22 ships 10.x. Without
+      # this the publish steps look for an auth token that no longer exists and
+      # fail with a 404 that reads like a missing package.
+      - name: Upgrade npm (OIDC trusted publishing support)
         run: |
-          cat > .npmrc <<EOF
-          //registry.npmjs.org/:_authToken=${{ secrets.NPM_PUBLISHER }}
-          @stoachain:registry=https://registry.npmjs.org
-          always-auth=true
-          EOF
-          echo "--- .npmrc structure (token redacted) ---"
-          sed 's|=.*|=***|' .npmrc
+          npm install -g npm@latest
+          echo "npm $(npm --version)"
 
       - name: Install dependencies
         run: npm install --prefer-offline --no-audit --no-fund
@@ -193,10 +201,38 @@ jobs:
           done
           echo "All documentation gates passed for queued packages at v${TAG_VERSION}."
 
-      - name: Verify npm auth
+      # NO `npm whoami` STEP ANY MORE. Under trusted publishing there is no
+      # logged-in user to report — the OIDC exchange happens inside `npm publish`
+      # itself — so the old step warned on every green run and trained everyone
+      # to ignore the one run where it meant something. It warned on 2026-12-20
+      # and was ignored; the publish failed in the next step.
+      #
+      # PROBE EVERY PACKAGE, NOT ONE OF THEM. npm trusted publishing is
+      # configured PER PACKAGE, so a match for one package says nothing about
+      # another in the same repo published by the same workflow over the same
+      # OIDC identity. ouronet-libs learned this on 2026-10-15 by reporting
+      # "MATCHES" for one package and then failing E404 on its neighbour.
+      - name: OIDC exchange probe (does each package's trusted publisher match?)
         run: |
-          echo "Checking npm whoami..."
-          npm whoami || echo "::warning::whoami failed — publish may too"
+          set -o pipefail
+          echo "npm          : $(npm --version)"
+          echo "workflow ref : ${GITHUB_WORKFLOW_REF}"
+          TOK=$(curl -sS -H "Authorization: bearer ${ACTIONS_ID_TOKEN_REQUEST_TOKEN}" \
+                "${ACTIONS_ID_TOKEN_REQUEST_URL}&audience=npm%3Aregistry.npmjs.org" \
+                | python3 -c 'import sys,json;print(json.load(sys.stdin)["value"])')
+          for PKG in "@stoachain%2fkadena-stoic-legacy" "@stoachain%2fstoa-core"; do
+            CODE=$(curl -sS -o /dev/null -w '%{http_code}' -X POST \
+                   -H "Authorization: Bearer ${TOK}" -H "Content-Type: application/json" \
+                   "https://registry.npmjs.org/-/npm/v1/oidc/token/exchange/package/${PKG}")
+            # 201 Created, not 200 — the exchange MINTS a token.
+            if [ "${CODE}" = "201" ] || [ "${CODE}" = "200" ]; then
+              echo "::notice::${PKG} -- trusted publisher MATCHES (HTTP ${CODE})"
+            else
+              echo "::warning::${PKG} -- NO trusted publisher (HTTP ${CODE})."
+              echo "::warning::  Add one on npmjs.com for THIS package: GitHub Actions,"
+              echo "::warning::  repo StoaChain/stoa-js, workflow publish.yml, no environment."
+            fi
+          done
 
       # ------------------------------------------------------------------
       # Idempotent publish — skip if the version already exists on npm
