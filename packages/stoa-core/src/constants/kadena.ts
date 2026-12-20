@@ -19,7 +19,18 @@
  * `getPactUrl(chainId)` / `getSpvUrl(chainId)` accessors below.
  */
 
-import { getActivePactUrl, getActiveSpvUrl } from "../network/nodeFailover.js";
+import {
+  getActivePactUrl, getActiveSpvUrl,
+  getActiveNetworkId, setActiveNetworkIdResolver, setActiveBaseUrlResolver,
+} from "../network/nodeFailover.js";
+
+/**
+ * RE-EXPORTED BESIDE `KADENA_NETWORK` ITSELF — the natural place a consumer looks for "what
+ * network id do I sign with". `KADENA_NETWORK` below is UNCHANGED and still a static literal;
+ * `getActiveNetworkId()` is what every SIGNING site should call instead. See
+ * `nodeFailover.ts` for why a literal cannot answer the question on a mocknet.
+ */
+export { getActiveNetworkId, setActiveNetworkIdResolver, setActiveBaseUrlResolver };
 
 export const KADENA_NETWORK = "stoa";
 

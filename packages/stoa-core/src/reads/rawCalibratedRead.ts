@@ -14,7 +14,8 @@
 
 import { Pact, createClient } from "@stoachain/kadena-stoic-legacy/client";
 import type { ChainId } from "@stoachain/kadena-stoic-legacy/types";
-import { KADENA_CHAIN_ID, KADENA_NETWORK } from "../constants/index.js";
+import { KADENA_CHAIN_ID } from "../constants/index.js";
+import { getActiveNetworkId } from "../network/index.js";
 import { getActivePactUrl, withFailover, runWithTimeout } from "../network/index.js";
 import { createTimeoutError } from "../errors/index.js";
 
@@ -63,7 +64,7 @@ export async function rawCalibratedDirtyRead(
 
   const transaction = Pact.builder
     .execution(pactCode)
-    .setNetworkId(KADENA_NETWORK)
+    .setNetworkId(getActiveNetworkId())
     .setMeta({ chainId, gasLimit: READ_SIM_GAS_LIMIT })
     .createTransaction();
 

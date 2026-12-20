@@ -12,6 +12,81 @@ import { getLogger } from "../observability/index.js";
 
 const KADENA_NETWORK = "stoa";
 
+/**
+ * ══════════════════════════════════════════════════════════════════════════════════════════════
+ * WHICH NETWORK ARE WE ON? — the one thing a literal cannot answer.
+ * ══════════════════════════════════════════════════════════════════════════════════════════════
+ *
+ * `KADENA_NETWORK` above is a static `"stoa"`, and for the mainnet fleet that is exactly right.
+ * It is wrong for a CLONE. Ouronet runs a mocknet ("Homunculus") that is a byte copy of the live
+ * chain served under a DIFFERENT network name, precisely so that a change which could stop block
+ * production can be proven somewhere that is not mainnet.
+ *
+ * A network name appears in two places for every call, and BOTH must agree with the node:
+ *
+ *     URL path segment   /chainweb/0.0/<network>/chain/<c>/pact/api/v1/...
+ *     signed command     "networkId": "<network>"
+ *
+ * The URL half can be moved from outside (`setNodeConfig` moves the HOST). The SIGNED half
+ * cannot: it is baked in at signing time by whoever builds the transaction, from whatever
+ * constant they imported. So a consumer could point every request at the mocknet and still sign
+ * every one of them for mainnet.
+ *
+ * WHY THAT FAILS ASYMMETRICALLY, AND WHY IT HID FOR SO LONG. Chainweb does NOT enforce
+ * `networkId` on `/local`, and DOES enforce it on `/send` (it sits inside the signed `cmd`, and
+ * `preInsertSingle` rejects a mismatch). So every READ against the mocknet worked perfectly and
+ * only the SEND failed — and it failed as a bare browser "Failed to fetch", because the node
+ * refuses, the failover below moves to the next host, and that host is cross-origin HTTPS.
+ * Reported against Ouronet's smart swap on 2026-12-20: nine green reads, then a network error
+ * that named nothing.
+ *
+ * ──────────────────────────────────────────────────────────────────────────────────────────────
+ * WHY A RESOLVER RATHER THAN A SETTER
+ * ──────────────────────────────────────────────────────────────────────────────────────────────
+ * The consuming app already decides this per call — its toggle can flip at any moment. A
+ * snapshotted string would be read once and then be wrong; a FUNCTION is asked every time, so
+ * there is nothing to remember to re-set when the mode changes.
+ *
+ * THE DEFAULT IS THE OLD LITERAL, so this is a drop-in: a consumer that never calls the setter
+ * gets `"stoa"` from every one of these, byte for byte as before.
+ */
+let _networkIdResolver: () => string = () => KADENA_NETWORK;
+
+/**
+ * Install the network-id resolver. Call once, at application boot, beside wherever the app
+ * decides which chain it is talking to. Passing the resolver FUNCTION (not a string) is the
+ * whole point — see the block above.
+ */
+export function setActiveNetworkIdResolver(fn: () => string): void {
+  _networkIdResolver = fn;
+}
+
+/**
+ * The network id to SIGN with and to build URLs from. Every signing site in every package
+ * should call this instead of importing `KADENA_NETWORK` directly; the constant remains
+ * exported for display and for callers that genuinely mean "mainnet, always".
+ */
+export function getActiveNetworkId(): string {
+  return _networkIdResolver();
+}
+
+/**
+ * An override for the whole chainweb API root, host included.
+ *
+ * `setNodeConfig`'s `"custom"` path is deliberately `https:`-only — a real guard against
+ * downgrading a user-chosen node — and therefore cannot point at a plain-HTTP loopback mocknet.
+ * This is the seam for that case and nothing else.
+ *
+ * A FALSY RETURN MEANS "NO OVERRIDE RIGHT NOW", not "override to nothing": the resolver is a
+ * standing function that decides per call whether its special case currently applies, so normal
+ * node2/node1 failover is completely untouched whenever it declines.
+ */
+let _baseUrlResolver: (() => string | null) | null = null;
+
+export function setActiveBaseUrlResolver(fn: (() => string | null) | null): void {
+  _baseUrlResolver = fn;
+}
+
 const NODE2_HOST = "https://node2.stoachain.com";
 const NODE1_HOST = "https://node1.stoachain.com";
 
@@ -88,12 +163,16 @@ function stopRetryLoop() {
 
 /** Get the canonical primary node base URL (chainweb API root). Module-private — reads PRIMARY_HOST regardless of currentHost. Used by withFailover for per-invocation primary-host comparison. */
 function getPrimaryBaseUrl(): string {
-  return `${PRIMARY_HOST}/chainweb/0.0/${KADENA_NETWORK}`;
+  const override = _baseUrlResolver?.();
+  if (override) return override;
+  return `${PRIMARY_HOST}/chainweb/0.0/${getActiveNetworkId()}`;
 }
 
 /** Get the current active node base URL (chainweb API root) */
 export function getActiveBaseUrl(): string {
-  return `${currentHost}/chainweb/0.0/${KADENA_NETWORK}`;
+  const override = _baseUrlResolver?.();
+  if (override) return override;
+  return `${currentHost}/chainweb/0.0/${getActiveNetworkId()}`;
 }
 
 /** Get the current active host (without chainweb path) */

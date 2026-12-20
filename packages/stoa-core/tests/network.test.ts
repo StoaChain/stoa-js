@@ -5,7 +5,7 @@
  * fetch calls are mocked so we never hit a network in CI.
  */
 
-import { describe, it, expect, beforeEach, vi } from "vitest";
+import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import {
   getActiveBaseUrl,
   getActiveHost,
@@ -19,6 +19,9 @@ import {
   withFailover,
   resetNodeFailover,
   CHAINWEB_DEFAULT_GAS_LIMIT,
+  getActiveNetworkId,
+  setActiveNetworkIdResolver,
+  setActiveBaseUrlResolver,
 } from "../src/network";
 
 const NODE2 = "https://node2.stoachain.com";
@@ -296,5 +299,68 @@ describe("retryTimer unref on Node", () => {
       // stop any retry loop and restore initial state for subsequent tests
       resetNodeFailover();
     }
+  });
+});
+
+/**
+ * ══════════════════════════════════════════════════════════════════════════════════════════════
+ * THE ACTIVE NETWORK ID — signing against a clone of the live chain.
+ *
+ * Added 2026-12-20, after Ouronet's smart swap failed on its Homunculus mocknet with a bare
+ * browser "Failed to fetch" while all nine of its reads came back green. The asymmetry is the
+ * whole story: Chainweb does not enforce `networkId` on `/local` and does enforce it on `/send`,
+ * so a consumer signing with the `KADENA_NETWORK` literal reads a mocknet perfectly and can
+ * never write to it.
+ *
+ * This had been carried as a `patch-package` patch in the consuming app for weeks. A patch is
+ * version-pinned by filename: this package moving 4.4.0 -> 4.5.0 would have stopped it applying
+ * silently, with no error, leaving a mocknet mode that looked supported and was not. Hence here,
+ * in the package, with tests.
+ * ══════════════════════════════════════════════════════════════════════════════════════════════
+ */
+describe("active network id resolver", () => {
+  afterEach(() => {
+    // Module-private state: every test must hand the module back as it found it.
+    setActiveNetworkIdResolver(() => "stoa");
+    setActiveBaseUrlResolver(null);
+  });
+
+  it("defaults to the mainnet literal, so this is a drop-in for every existing consumer", () => {
+    expect(getActiveNetworkId()).toBe("stoa");
+    expect(getActiveBaseUrl()).toContain("/chainweb/0.0/stoa");
+  });
+
+  it("a resolver changes what signing sites and URLs see", () => {
+    setActiveNetworkIdResolver(() => "homunculus");
+    expect(getActiveNetworkId()).toBe("homunculus");
+    expect(getActiveBaseUrl()).toContain("/chainweb/0.0/homunculus");
+  });
+
+  it("is asked EVERY time, so a toggle mid-session is honoured", () => {
+    /* A snapshotted string would be read once and then be wrong — which is the reason this is a
+       function and not a setter taking a value. */
+    let net = "stoa";
+    setActiveNetworkIdResolver(() => net);
+    expect(getActiveNetworkId()).toBe("stoa");
+    net = "homunculus";
+    expect(getActiveNetworkId()).toBe("homunculus");
+  });
+
+  it("a base-url override replaces host AND network segment together", () => {
+    // `setNodeConfig`'s custom path is https-only by design, so it cannot reach a plain-HTTP
+    // loopback mocknet. This is the seam for exactly that case.
+    setActiveBaseUrlResolver(() => "http://127.0.0.1:19848/chainweb/0.0/homunculus");
+    expect(getActiveBaseUrl()).toBe("http://127.0.0.1:19848/chainweb/0.0/homunculus");
+    expect(getActivePactUrl("0"))
+      .toBe("http://127.0.0.1:19848/chainweb/0.0/homunculus/chain/0/pact");
+  });
+
+  it("a FALSY return declines rather than blanking the URL", () => {
+    /* The resolver is a standing function that decides per call whether its case applies. If
+       `null` meant "override to nothing", normal failover would be destroyed by installing a
+       resolver that is simply not active right now. */
+    setActiveBaseUrlResolver(() => null);
+    expect(getActiveBaseUrl()).toContain("stoachain.com");
+    expect(getActiveBaseUrl()).toContain("/chainweb/0.0/stoa");
   });
 });

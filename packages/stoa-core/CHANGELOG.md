@@ -4,6 +4,41 @@ All notable changes to `@stoachain/stoa-core`.
 
 This package was born from the v4.0.0 split of `@stoachain/ouronet-core`. Pre-v4 history of the chain-generic surfaces (signing, wallet, crypto, network failover, gas, guard, errors, observability, dalos, reads, pact-format) lives in the [`@stoachain/ouronet-core` CHANGELOG](https://github.com/StoaChain/stoa-js/blob/main/packages/ouronet-core/CHANGELOG.md) v0.x–v3.3.8 entries — every release of `@stoachain/ouronet-core` shipped that infrastructure baked into the same package.
 
+## 4.6.0 — 2026-12-20
+
+### The active network id — signing against a clone of the live chain
+
+New, additive, and a drop-in: `getActiveNetworkId()`, `setActiveNetworkIdResolver()`,
+`setActiveBaseUrlResolver()`, exported from `network/` and re-exported from `constants/` beside
+`KADENA_NETWORK` itself. `rawCalibratedRead` now signs with the accessor.
+
+`KADENA_NETWORK` remains the literal `"stoa"` and is unchanged. The resolver DEFAULTS to it, so
+a consumer that never calls the setter behaves byte for byte as before.
+
+**Why a literal cannot answer this.** A network name appears twice per call — in the URL path
+segment and inside the SIGNED command — and both must match the node. The URL half can be moved
+from outside (`setNodeConfig` moves the host); the signed half is baked in at signing time from
+whatever constant the builder imported. So a consumer could point every request at a mocknet and
+still sign all of them for mainnet.
+
+**The failure is asymmetric, which is why it hid.** Chainweb does not enforce `networkId` on
+`/local` and does enforce it on `/send`. Against Ouronet's Homunculus mocknet every READ worked
+and only the WRITE failed — as a bare browser `Failed to fetch`, because the node refuses, node
+failover moves to the next host, and that host is cross-origin HTTPS. Reported 2026-12-20.
+
+**`setActiveBaseUrlResolver` is for the host half**, and exists because `setNodeConfig`'s
+`"custom"` path is deliberately `https:`-only — a real guard against downgrading a user-chosen
+node — and therefore cannot point at a plain-HTTP loopback mocknet. A falsy return DECLINES
+rather than blanking the URL, so normal node2/node1 failover is untouched whenever the special
+case does not apply.
+
+This had been carried as a `patch-package` patch in a consuming app. A patch is version-pinned
+by filename, so this package's own `4.4.0 → 4.5.0` bump would have stopped it applying silently.
+
+### Peer dependency
+
+- `@stoachain/kadena-stoic-legacy` `4.5.0` → **`4.6.0`** (the two release atomically).
+
 ## 4.5.0 — 2026-09-15
 
 **MINOR — `createWalletPairFromDalosBitString`, the "stoic" SeedType, additive.** Atomic pair with `@stoachain/kadena-stoic-legacy@4.5.0`.
